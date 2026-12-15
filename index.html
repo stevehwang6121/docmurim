@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>독무림 2026 Story</title>
 <style>
+
 :root{--bg:#f6f1e7;--card:#fffdf8;--ink:#1d1a16;--sub:#6f655a;--line:#e2d8c6;--red:#b3261e;--gold:#d99a1f;--chip:#efe6d3;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 :root:not([data-theme="light"]){}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15130f;--card:#1f1c17;--ink:#f1e9da;--sub:#a49a8a;--line:#353027;--chip:#2c2720;--red:#ef6b61;--gold:#f0b73e;color-scheme:dark}}
@@ -70,6 +71,15 @@ input[type=text]{width:100%;padding:8px 10px;border:1px solid var(--line);border
 .revs{border-top:1px solid var(--line);margin-top:4px}
 .pick{font-size:30px}
 .empty{color:var(--sub);text-align:center;padding:20px}
+
+.cover{width:150px;aspect-ratio:3/4;flex:none;border-radius:8px;background:var(--chip);display:flex;align-items:center;justify-content:center;text-align:center;font-size:14px;color:var(--sub);padding:8px;overflow:hidden}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
+.bar{position:relative;display:inline-block;font-size:24px;line-height:1;color:var(--line);white-space:nowrap;vertical-align:middle}
+.bar i{position:absolute;left:0;top:0;overflow:hidden;color:var(--gold);font-style:normal;width:0}
+.bar.pk{font-size:34px;cursor:pointer;touch-action:manipulation;letter-spacing:2px}
+.bar.sm{font-size:16px}
+.sc{font-weight:700;margin-left:6px}
+.status{min-height:0}
 </style>
 </head>
 <body>
@@ -82,154 +92,171 @@ input[type=text]{width:100%;padding:8px 10px;border:1px solid var(--line);border
       <p>한 해 동안 함께 읽은 12권, 별점과 한줄평으로 마무리해요 📚</p>
     </div>
   </header>
-  <nav>
-    <button id="backup">📥 리뷰 백업(CSV)</button>
-    <button id="tab-edit" style="display:none">✏️ 책 목록 편집</button>
-  </nav>
-  <div class="status" id="status">불러오는 중…</div>
+  <nav><button id="backup">📥 리뷰 백업(CSV)</button></nav>
   <main id="main"></main>
 </div>
 <div class="toast" id="toast"></div>
 
-<script>
-(function(){
-"use strict";
-var books=[];for(var i=0;i<12;i++)books.push({t:"",a:"",u:"",c:""});
-var ratings={},uid=null,isOwner=false,db=null,view="books",openIdx=null,draft=null;
-var $=function(id){return document.getElementById(id)};
-function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
-function starStr(n){var r=Math.round(n),s=el("span","stars");for(var i=1;i<=5;i++){var c=el("span",i<=r?"":"off","★");s.appendChild(c)}return s}
-function stats(i){var sum=0,n=0;Object.keys(ratings).forEach(function(u){var it=(ratings[u].items||{})[i];if(it&&it.s){sum+=it.s;n++}});return{avg:n?sum/n:0,n:n}}
-function title(i){return books[i].t||"(제목 미정)"}
-function safeUrl(u){return /^https:\/\//.test(u||"")?u:""}
-function coverEl(b){var c=b.c||"";if(c.indexOf("/_blob/")===0||/^https:\/\//.test(c)){var im=el("img","cover");im.src=c;im.alt=b.t||"도서 표지";im.loading="lazy";return im}return el("div","cover",b.t||"표지 준비 중")}
-function linkEl(b){var u=safeUrl(b.u),own=!!u;if(!u&&b.t)u="https://search.naver.com/search.naver?where=book&query="+encodeURIComponent(b.t);if(!u)return null;var a=el("a","klink",own?"교보문고에서 도서 보기 ↗":"네이버 도서 검색 ↗");a.href=u;a.target="_blank";a.rel="noopener noreferrer";a.onclick=function(e){e.stopPropagation()};return a}
-function setStatus(t){$("status").textContent=t||""}
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getFirestore,collection,doc,setDoc,deleteDoc,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getAuth,signInAnonymously,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
-function render(){
-  pending=false;var m=$("main");m.textContent="";
-  $("tab-edit").textContent=view==="edit"?"← 목록으로":"✏️ 책 목록 편집";
-  if(view==="books"){
-    var g=el("div","panels");
-    books.forEach(function(b,i){g.appendChild(panel(i))});
-    m.appendChild(g);
-  }else if(view==="rank"){
-    var list=books.map(function(b,i){return{i:i,s:stats(i)}}).filter(function(x){return x.s.n}).sort(function(a,b){return b.s.avg-a.s.avg||b.s.n-a.s.n});
-    if(!list.length){m.appendChild(el("div","empty","아직 등록된 평가가 없어요. 첫 번째 평가를 남겨보세요!"));return}
-    var r=el("div","rank");
-    list.forEach(function(x,k){
-      var row=el("div","rrow");row.appendChild(el("div","rn",String(k+1)));
-      var t=el("div","t");t.appendChild(el("div","",x.i+1+"월 · "+title(x.i)));t.appendChild(el("div","au",books[x.i].a||""));row.appendChild(t);
-      var rt=el("div","");rt.style.textAlign="right";rt.appendChild(el("b","",x.s.avg.toFixed(2)));rt.appendChild(document.createElement("br"));rt.appendChild(starStr(x.s.avg));row.appendChild(rt);
-      row.onclick=function(){openBook(x.i)};r.appendChild(row);
-    });
-    m.appendChild(r);
-  }else if(view==="edit"){
-    var f=el("div","edit");f.appendChild(el("p","hint","책 제목·저자·교보문고 도서 링크(선택)를 입력하고 표지 이미지를 올린 뒤 저장하세요. 모든 멤버에게 반영돼요."));
-    var inputs=[];
-    books.forEach(function(b,i){
-      var row=el("div","form");row.appendChild(el("div","mon",(i+1)+"월"));
-      var t=el("input");t.type="text";t.placeholder="책 제목";t.value=b.t;t.maxLength=80;
-      var a=el("input");a.type="text";a.placeholder="저자";a.value=b.a;a.maxLength=60;
-      var u=el("input");u.type="text";u.placeholder="교보문고 도서 링크 (선택, 비우면 제목으로 네이버 도서 검색)";u.value=b.u||"";u.maxLength=300;
-      var st={c:b.c||""};
-      var cv=el("div","hint",st.c?"표지 등록됨":"표지 없음");
-      var fi=el("input");fi.type="file";fi.accept="image/*";
-      fi.onchange=function(){var fl=fi.files[0];if(!fl)return;cv.textContent="업로드 중…";claude.use("assets").then(function(as){if(!as){cv.textContent="업로드 권한이 없어요";return}return as.upload(fl).then(function(r){st.c=r.url;cv.textContent="표지 등록됨 ✔ (아래 저장을 눌러야 반영돼요)"})}).catch(function(){cv.textContent="업로드에 실패했어요"})};
-      var sb=el("a","klink","🔎 네이버 도서에서 검색");sb.target="_blank";sb.rel="noopener";sb.href="#";
-      sb.onclick=function(e){var q=t.value.trim();if(!q){e.preventDefault();return}sb.href="https://search.naver.com/search.naver?where=book&query="+encodeURIComponent(q)};
-      row.appendChild(t);row.appendChild(a);row.appendChild(sb);row.appendChild(u);row.appendChild(el("label","lbl","표지 이미지 (네이버 도서에서 저장한 이미지를 올려주세요)"));row.appendChild(fi);row.appendChild(cv);f.appendChild(row);inputs.push([t,a,u,st]);
-    });
-    var sv=el("button","btn pri","저장");
-    sv.onclick=function(){
-      var list=inputs.map(function(p){return{t:p[0].value.trim(),a:p[1].value.trim(),u:safeUrl(p[2].value.trim()),c:p[3].c}});
-      db.doc("meta/books").set({list:list}).then(function(){setStatus("책 목록을 저장했어요.");view="books";render()}).catch(function(){setStatus("저장하지 못했어요. 편집 권한을 확인해주세요.")});
-    };
-    f.appendChild(sv);m.appendChild(f);
-  }
+const firebaseConfig = {
+  apiKey: "AIzaSyCwRD3q3hLRfyonYjZpDvpyw7SMLewu1yE",
+  authDomain: "docmurim.firebaseapp.com",
+  projectId: "docmurim",
+  storageBucket: "docmurim.firebasestorage.app",
+  messagingSenderId: "951329637451",
+  appId: "1:951329637451:web:e52a682f000ebd1c9979ce"
+};
+
+/* ▼ 책 목록: t=제목, a=저자, u=교보문고 링크(선택, https://로 시작), c=표지 이미지 경로(images 폴더) */
+const BOOKS = [
+  {t:"생각하는 기계", a:"스티븐 위트", u:"https://product.kyobobook.co.kr/detail/S000216465663", c:"images/01.jpg"},
+  {t:"먼저 온 미래", a:"장강명", u:"https://product.kyobobook.co.kr/detail/S000216885989", c:"images/02.jpg"},
+  {t:"이병한의 아메리카 탐문", a:"이병한", u:"https://product.kyobobook.co.kr/detail/S000216841324", c:"images/03.jpg"},
+  {t:"테크노-차이나 탐문", a:"이병한", u:"https://product.kyobobook.co.kr/detail/S000218308315", c:"images/04.jpg"},
+  {t:"AI - 신의탄생 인간의 종말", a:"엘리에저 유드코스키 , 네이트 소아레스", u:"https://product.kyobobook.co.kr/detail/S000219568490", c:"images/05.jpg"},
+  {t:"클라라와 태양", a:"가즈오 이시구로", u:"https://product.kyobobook.co.kr/detail/S000000618740", c:"images/06.jpg"},
+  {t:"모순", a:"양귀자", u:"https://product.kyobobook.co.kr/detail/S000001632467", c:"images/07.jpg"},
+  {t:"", a:"", u:"", c:""},
+  {t:"리더는 AI에게 질문하지 않는다", a:"김희연", u:"https://product.kyobobook.co.kr/detail/S000218792828", c:"images/09.jpg"},
+  {t:"니체의 초월자", a:"프리드리히 니체", u:"https://product.kyobobook.co.kr/detail/S000218278239", c:"images/10.jpg"},
+  {t:"아큐정전", a:"루쉰", u:"https://product.kyobobook.co.kr/detail/S000000777981", c:"images/11.jpg"},
+  {t:"AI 2041", a:"리카이푸 , 천치우판", u:"https://product.kyobobook.co.kr/detail/S000200641459", c:"images/12.jpg"},
+];
+
+const app = initializeApp(firebaseConfig), db = getFirestore(app), auth = getAuth(app);
+const $ = id => document.getElementById(id);
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+let uid = null, reviews = {}, drafts = {}, pending = false, toastT = null, nameDraft = "";
+try { nameDraft = localStorage.getItem("dm_name") || ""; } catch (e) {}
+
+function say(t) { const o = $("toast"); o.textContent = t; o.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => o.style.display = "none", 2800); }
+const safeUrl = u => /^https:\/\//.test(u || "") ? u : "";
+const fmt = v => v % 1 ? v.toFixed(1) : String(v);
+
+function bar(v, cls, onPick) {
+  const b = el("span", "bar " + (cls || ""), "★★★★★"), i = el("i", "", "★★★★★");
+  b.appendChild(i);
+  b.set = x => { i.style.width = (x / 5 * 100) + "%"; };
+  b.set(v);
+  if (onPick) b.onclick = e => {
+    const r = b.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+    const n = Math.max(0.5, Math.min(5, Math.ceil(x * 10) / 2));
+    b.set(n); onPick(n);
+  };
+  return b;
 }
+function reviewsOf(i) { return Object.values(reviews).filter(r => r.book === i); }
+function stats(i) { const l = reviewsOf(i); const n = l.length; return { n, avg: n ? l.reduce((s, r) => s + r.stars, 0) / n : 0 }; }
+function myId(i) { return uid ? i + "_" + uid : null; }
+function getDraft(i) {
+  if (!drafts[i]) { const r = reviews[myId(i)]; drafts[i] = { s: r ? r.stars : 0, line: r ? r.line || "" : "" }; }
+  return drafts[i];
+}
+function coverEl(b, i) {
+  const d = el("div", "cover", b.t || ((i + 1) + "월의 책"));
+  if (b.c) { const im = new Image(); im.alt = b.t || ""; im.onload = () => { d.textContent = ""; d.appendChild(im); }; im.src = b.c; }
+  return d;
+}
+function linkEl(b) {
+  const own = safeUrl(b.u);
+  const u = own || (b.t ? "https://search.naver.com/search.naver?where=book&query=" + encodeURIComponent(b.t) : "");
+  if (!u) return null;
+  const a = el("a", "klink", own ? "교보문고에서 도서 보기 ↗" : "네이버 도서 검색 ↗");
+  a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
+function panel(b, i) {
+  const s = stats(i), p = el("section", "panel");
+  p.appendChild(el("div", "mon", (i + 1) + "월의 책"));
+  const top = el("div", "top"); top.appendChild(coverEl(b, i));
+  const inf = el("div", "");
+  inf.appendChild(el("h3", "", b.t || "(제목 준비 중)"));
+  if (b.a) inf.appendChild(el("div", "au", b.a));
+  if (s.n) {
+    const m = el("div", "meta"); m.appendChild(el("b", "", s.avg.toFixed(1))); m.appendChild(bar(s.avg, "sm")); m.appendChild(el("span", "", "(" + s.n + "명 참여)")); inf.appendChild(m);
+  }
+  const lk = linkEl(b); if (lk) inf.appendChild(lk);
+  top.appendChild(inf); p.appendChild(top);
 
-var drafts={},nickDraft=null,pending=false,tt=null;
-function say(t){var o=$("toast");o.textContent=t;o.style.display="block";clearTimeout(tt);tt=setTimeout(function(){o.style.display="none"},2500)}
-function myNick(){return nickDraft!=null?nickDraft:(uid&&ratings[uid]&&ratings[uid].nick)||""}
-function getDraft(i){if(!drafts[i]){var it=uid&&ratings[uid]?(ratings[uid].items||{})[i]:null;drafts[i]={s:it?it.s:0,l1:it?it.l1||"":"",l2:it?it.l2||"":""}}return drafts[i]}
-function panel(i){
-  var b=books[i],s=stats(i),p=el("section","panel");
-  p.appendChild(el("div","mon",(i+1)+"월의 책"));
-  var top=el("div","top");top.appendChild(coverEl(b));
-  var inf=el("div","");inf.appendChild(el("h3","",title(i)));inf.appendChild(el("div","au",b.a||""));
-  var sm=el("div","meta");
-  if(s.n){sm.appendChild(el("b","",s.avg.toFixed(1)));sm.appendChild(starStr(s.avg));sm.appendChild(el("span","","("+s.n+"명 참여)"))}
-  inf.appendChild(sm);var lk=linkEl(b);if(lk)inf.appendChild(lk);top.appendChild(inf);p.appendChild(top);
-  var f=el("div","form"),d=getDraft(i);
-  if(!db||!uid){f.appendChild(el("div","hint","평가를 남기려면 로그인과 작성 권한이 필요해요."))}
-  else{
-    var pk=el("div","pick");
-    function paint(){Array.prototype.forEach.call(pk.children,function(c,k){c.className=d.s>=k+1?"on":""})}
-    for(var n=1;n<=5;n++){(function(n){var sp=el("span","","★");sp.onclick=function(){d.s=n;paint()};pk.appendChild(sp)})(n)}
-    paint();f.appendChild(pk);
-    var ni=el("input");ni.type="text";ni.placeholder="성명 (다른 멤버에게 보여요)";ni.value=myNick();ni.maxLength=12;ni.oninput=function(){nickDraft=ni.value};
-    var l1=el("input");l1.type="text";l1.maxLength=45;l1.value=d.l1;l1.placeholder="한줄평 (45자 이내)";l1.oninput=function(){d.l1=l1.value};
-    f.appendChild(ni);f.appendChild(l1);
-    var row=el("div","row");var sv=el("button","btn pri","저장");sv.onclick=function(){saveRating(i)};row.appendChild(sv);
-    if(uid&&ratings[uid]&&(ratings[uid].items||{})[i]){var del=el("button","btn","내 평가 삭제");del.onclick=function(){delRating(i)};row.appendChild(del)}
+  const f = el("div", "form"), d = getDraft(i);
+  if (!uid) f.appendChild(el("div", "hint", "연결 중이에요…"));
+  else {
+    const nm = el("span", "sc", d.s ? fmt(d.s) : "");
+    const pk = bar(d.s, "pk", n => { d.s = n; nm.textContent = fmt(n); });
+    const row0 = el("div", ""); row0.appendChild(pk); row0.appendChild(nm); f.appendChild(row0);
+    const ni = el("input"); ni.type = "text"; ni.placeholder = "성명"; ni.maxLength = 12; ni.value = nameDraft;
+    ni.oninput = () => { nameDraft = ni.value; try { localStorage.setItem("dm_name", nameDraft); } catch (e) {} };
+    const l1 = el("input"); l1.type = "text"; l1.maxLength = 45; l1.placeholder = "한줄평 (45자 이내)"; l1.value = d.line; l1.oninput = () => { d.line = l1.value; };
+    f.appendChild(ni); f.appendChild(l1);
+    const row = el("div", "row");
+    const sv = el("button", "btn pri", "저장"); sv.onclick = () => save(i); row.appendChild(sv);
+    if (reviews[myId(i)]) { const dl = el("button", "btn", "내 평가 삭제"); dl.onclick = () => del(i); row.appendChild(dl); }
     f.appendChild(row);
   }
   p.appendChild(f);
-  var revs=[];Object.keys(ratings).forEach(function(u){var it=(ratings[u].items||{})[i];if(it&&it.s)revs.push({u:u,n:ratings[u].nick||"익명",it:it})});
-  revs.sort(function(a,b){return(b.it.t||0)-(a.it.t||0)});
-  var rb=el("div","revs");
-  if(!revs.length)rb.appendChild(el("div","empty","한 줄 평을 기다리고 있어요."));
-  revs.forEach(function(r){var dv=el("div","rv"),h=el("div","who",r.n+(r.u===uid?" (나)":"")+"  ");h.appendChild(starStr(r.it.s));dv.appendChild(h);if(r.it.l1)dv.appendChild(el("p","",r.it.l1));if(r.it.l2)dv.appendChild(el("p","",r.it.l2));rb.appendChild(dv)});
-  p.appendChild(rb);return p;
+
+  const list = reviewsOf(i).sort((a, b) => (b.tms || 0) - (a.tms || 0));
+  const rb = el("div", "revs");
+  if (!list.length) rb.appendChild(el("div", "empty", "한 줄 평을 기다리고 있어요."));
+  list.forEach(r => {
+    const dv = el("div", "rv"), h = el("div", "who", (r.name || "익명") + (r.uid === uid ? " (나)" : "") + "  ");
+    h.appendChild(bar(r.stars, "sm")); dv.appendChild(h);
+    if (r.line) dv.appendChild(el("p", "", r.line));
+    rb.appendChild(dv);
+  });
+  p.appendChild(rb);
+  return p;
 }
-function saveRating(i){
-  var d=getDraft(i),nick=(myNick()||"").trim();
-  if(!nick){say("성명을 입력해주세요.");return}
-  if(!d.s){say("별점을 선택해주세요.");return}
-  var items=Object.assign({},(ratings[uid]&&ratings[uid].items)||{});
-  items[i]={s:d.s,l1:(d.l1||"").trim(),t:Date.now()};
-  db.doc("ratings/"+uid).set({nick:nick,items:items}).then(function(){say("평가가 저장됐어요 👏")}).catch(function(){say("저장하지 못했어요. 작성 권한을 확인해주세요.")});
+function render() {
+  pending = false;
+  const m = $("main"); m.textContent = "";
+  const g = el("div", "panels");
+  BOOKS.forEach((b, i) => { if (b.t) g.appendChild(panel(b, i)); });
+  m.appendChild(g);
 }
-function delRating(i){
-  var items=Object.assign({},ratings[uid].items||{});delete items[i];delete drafts[i];
-  db.doc("ratings/"+uid).set({nick:ratings[uid].nick||"",items:items}).then(function(){say("삭제했어요.")}).catch(function(){say("삭제하지 못했어요.")});
+function refresh() {
+  const a = document.activeElement;
+  if (a && a.tagName === "INPUT" && $("main").contains(a)) pending = true; else render();
 }
-function openBook(i){view="books";render();var ps=document.querySelectorAll(".panel");if(ps[i])ps[i].scrollIntoView({behavior:"smooth",block:"start"})}
-function refresh(){var a=document.activeElement;if(a&&(a.tagName==="INPUT")&&$("main").contains(a))pending=true;else render()}
-document.addEventListener("focusout",function(){if(pending)setTimeout(function(){if(pending)render()},100)});
-$("backup").onclick=function(){
-  var rows=[["월","도서명","저자","성명","별점","한줄평","작성시각"]];
-  books.forEach(function(b,i){Object.keys(ratings).forEach(function(u){var it=(ratings[u].items||{})[i];if(it&&it.s){var d=it.t?new Date(it.t).toLocaleString("ko-KR"):"";rows.push([(i+1)+"월",b.t||"",b.a||"",ratings[u].nick||"",it.s,it.l1||"",d])}})});
-  if(rows.length<2){say("백업할 평가가 아직 없어요.");return}
-  var csv="\ufeff"+rows.map(function(r){return r.map(function(c){var v=String(c==null?"":c);if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(",")}).join("\r\n");
-  claude.use("downloads").then(function(dl){if(!dl){say("이 환경에서는 파일을 저장할 수 없어요.");return}return dl.save({filename:"독무림_평가백업.csv",data:csv}).then(function(){say("평가를 CSV로 저장했어요.")})}).catch(function(e){if(!e||e.code!=="declined")say("백업 파일을 저장하지 못했어요.")});
+document.addEventListener("focusout", () => { if (pending) setTimeout(() => { if (pending) render(); }, 150); });
+
+async function save(i) {
+  if (!uid) { say("연결 중이에요. 잠시 후 다시 눌러주세요."); return; }
+  const d = getDraft(i), name = (nameDraft || "").trim(), line = (d.line || "").trim();
+  if (!name) { say("성명을 입력해주세요."); return; }
+  if (!d.s) { say("별점을 선택해주세요."); return; }
+  try {
+    await setDoc(doc(db, "reviews", myId(i)), { book: i, name, stars: d.s, line, ts: serverTimestamp(), uid });
+    say("평가가 저장됐어요 👏");
+  } catch (e) { say("저장하지 못했어요. 잠시 후 다시 시도해주세요."); }
+}
+async function del(i) {
+  try { await deleteDoc(doc(db, "reviews", myId(i))); delete drafts[i]; say("삭제했어요."); }
+  catch (e) { say("삭제하지 못했어요."); }
+}
+
+$("backup").onclick = () => {
+  const rows = [["월", "도서명", "저자", "성명", "별점", "한줄평", "작성시각"]];
+  BOOKS.forEach((b, i) => reviewsOf(i).forEach(r => rows.push([(i + 1) + "월", b.t || "", b.a || "", r.name || "", r.stars, r.line || "", r.tms ? new Date(r.tms).toLocaleString("ko-KR") : ""])));
+  if (rows.length < 2) { say("백업할 평가가 아직 없어요."); return; }
+  const csv = "﻿" + rows.map(r => r.map(c => { let v = String(c == null ? "" : c); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a"); a.href = url; a.download = "독무림_평가백업.csv"; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
-$("tab-edit").onclick=function(){view=view==="edit"?"books":"edit";render()};
 
 render();
-var timer=setTimeout(function(){setStatus("데이터를 불러오지 못했어요. 로그인 상태를 확인해주세요.")},10000);
-async function init(){
-  try{
-    db=await claude.use("db");var user=await claude.use("user");
-    if(!db){return}
-    try{uid=user?await user.id():null;isOwner=user?await user.canEdit():false}catch(e){}
-    if(isOwner)$("tab-edit").style.display="";
-    db.doc("meta/books").onSnapshot(function(s){
-      clearTimeout(timer);setStatus("");
-      var d=s.exists&&s.data();
-      if(d&&d.list){books=[];for(var i=0;i<12;i++)books.push(d.list[i]||{t:"",a:"",u:"",c:""})}
-      refresh();
-    },function(){});
-    db.collection("ratings").onSnapshot(function(q){
-      clearTimeout(timer);setStatus("");ratings={};
-      q.docs.forEach(function(d){ratings[d.id]=d.data()});
-      refresh();
-    },function(){setStatus("평가를 불러오지 못했어요.")});
-  }catch(e){}
-}
-init();
-})();
+onAuthStateChanged(auth, u => { uid = u ? u.uid : null; refresh(); });
+signInAnonymously(auth).catch(() => say("접속 설정이 아직 끝나지 않았어요. 운영진에게 알려주세요."));
+onSnapshot(collection(db, "reviews"), snap => {
+  reviews = {};
+  snap.forEach(x => { const r = x.data(); r.tms = r.ts && r.ts.toMillis ? r.ts.toMillis() : Date.now(); reviews[x.id] = r; });
+  refresh();
+}, () => say("평가를 불러오지 못했어요."));
 </script>
 </body>
 </html>
